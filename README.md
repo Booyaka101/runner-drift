@@ -369,7 +369,7 @@ Self-hosted runners auto-update by default; at risk are runners registered with 
 
 GitHub switched the hosted runners' default action runtime to Node 24 on 2026-06-16 and [removes Node 20 from the images on 2026-09-23](https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/). `runner-drift actions` resolves every `uses:` in the repository to the `runs.using` of the action it really names (`actions/checkout@v4` and `actions/upload-artifact@v4` were both `node20` on 2026-09-13):
 
-```text
+```
 $ npx runner-drift actions
 scanned 1 workflow file, 3 action reference(s), 3 unique
 Node 20 is removed from GitHub-hosted runners on 2026-09-23 (10 days)
