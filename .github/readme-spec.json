@@ -1,0 +1,139 @@
+{
+  "title": "runner-drift",
+  "repo_slug": "runner-drift",
+  "category": "CI / DRIFT GUARD",
+  "meta_right": "v1.5.0 · NODE 22+ · MIT",
+  "tagline": "Lock the tool versions your CI uses, diff every runner-image bump, and name the commit that changed them.",
+  "schematic": "radar",
+  "status": "ok",
+  "metrics": [
+    [
+      "VERSION",
+      "v1.5.0"
+    ],
+    [
+      "RUNTIME",
+      "Node 22+ · 0 deps"
+    ],
+    [
+      "SURFACE",
+      "5 CLI · 3 action"
+    ],
+    [
+      "TEST SUITE",
+      "504 passing (3.8s)"
+    ]
+  ],
+  "buttons": [
+    {
+      "label": "QUICK START",
+      "primary": true
+    },
+    {
+      "label": "RELEASE v1.5.0"
+    },
+    {
+      "label": "NPM PACKAGE"
+    }
+  ],
+  "pipeline": [
+    {
+      "title": "Scan",
+      "lines": [
+        ".github/workflows",
+        "runs-on & tool calls"
+      ]
+    },
+    {
+      "title": "Observe",
+      "lines": [
+        "probe --version first",
+        "manifest fallback"
+      ]
+    },
+    {
+      "title": "Diff & Blame",
+      "lines": [
+        "semver + OS/kernel",
+        "runner-images commit"
+      ],
+      "accent": true
+    },
+    {
+      "title": "Check Clocks",
+      "lines": [
+        "retire & latest move",
+        "agent & Node 20 EOL"
+      ]
+    },
+    {
+      "title": "Report",
+      "lines": [
+        "::warning / ::error",
+        "summary table & JSON"
+      ]
+    }
+  ],
+  "telemetry_chart": {
+    "subtitle": "VERIFIED / NODE 22+ OFFLINE",
+    "rows": [
+      {
+        "label": "Offline test suite",
+        "pct": 1.0,
+        "value": "504 / 504 pass",
+        "tone": "forest"
+      },
+      {
+        "label": "Runtime dependencies",
+        "pct": 0.05,
+        "value": "0 external deps",
+        "tone": "forest"
+      },
+      {
+        "label": "Core ESM modules",
+        "pct": 0.68,
+        "value": "17 src/*.mjs files",
+        "tone": "neutral"
+      },
+      {
+        "label": "Test suite duration",
+        "pct": 0.38,
+        "value": "3.8 s offline",
+        "tone": "accent"
+      }
+    ]
+  },
+  "demo": {
+    "title": "runner-drift · bash",
+    "lines": [
+      {
+        "kind": "cmd",
+        "text": "npx runner-drift plan --from ubuntu-22.04 --to ubuntu-24.04"
+      },
+      {
+        "kind": "dim",
+        "text": "ubuntu-22.04 -> ubuntu-24.04 (images 20260907.292.1 -> 20260907.300.1)"
+      },
+      {
+        "kind": "accent",
+        "text": "OS 22.04.5 LTS -> 24.04.5 LTS  MAJOR | Systemd 249.11 -> 255.4  MAJOR"
+      },
+      {
+        "kind": "out",
+        "text": "Kernel 6.8.0-1064-azure -> 6.17.0-1022-azure  MINOR"
+      },
+      {
+        "kind": "accent",
+        "text": "Clang 13,14,15 -> 16,17,18  REMOVED/ADDED | Python 3.10.12 -> 3.12.3  MINOR"
+      },
+      {
+        "kind": "ok",
+        "text": "2 of 3 detected tool(s) change; 1 unchanged (CMake 3.31.6 suppressed)"
+      }
+    ]
+  },
+  "telemetry": {
+    "github_release": true,
+    "npm": "runner-drift"
+  }
+}
