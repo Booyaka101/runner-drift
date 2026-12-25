@@ -596,6 +596,39 @@ test('guard on a v2 lockfile with unknown ImageOS and multi-runner workflow skip
   }
 });
 
+test('init --all skips known deadline-only labels without a public manifest while still warning', async () => {
+  const { dir, workflows } = await makeRepo({
+    workflows: {
+      'ci.yml': [
+        'jobs:',
+        '  build:',
+        '    strategy:',
+        '      matrix:',
+        '        os: [ubuntu-24.04, macos-15-xlarge]',
+        '    runs-on: ${{ matrix.os }}',
+        '    steps:',
+        '      - run: cmake --version',
+      ].join('\n'),
+    },
+  });
+  const lockFile = path.join(dir, 'runner-lock.json');
+  try {
+    const cap = captureIO();
+    const code = await runInit(
+      { all: true, workflows, 'lock-file': lockFile },
+      cap.io,
+      { loadManifest: matrixManifestLoader, now: new Date('2026-12-25T00:00:00Z') },
+    );
+    assert.equal(code, EXIT_OK, cap.stderr);
+    assert.match(cap.stdout, /Skipped label\(s\) without a public manifest: macos-15-xlarge/);
+    assert.match(cap.stdout, /Heads up: macos-15-xlarge is fully unsupported on 2027-11-29/);
+    const lock = await readLock(lockFile);
+    assert.deepEqual(Object.keys(lock.runners), ['ubuntu-24.04']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('main() parses init --all through real CLI argv', async () => {
   const { dir, workflows } = await makeRepo({
     workflows: {

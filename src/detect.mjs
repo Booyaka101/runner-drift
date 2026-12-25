@@ -821,20 +821,19 @@ async function readLocalComposite(repoRoot, ref) {
   return null;
 }
 
-/** True when `action.yml` declares `runs.using: composite` (CRLF- and comment-safe). */
+/** True when `action.yml` declares top-level `runs.using: composite` (CRLF- and comment-safe). */
 function isCompositeAction(text) {
   const lines = String(text ?? '').split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^([ \t]*)runs:[ \t]*([^\r\n]*)/);
-    if (!m || readScalar(m[2])) continue;
-    const baseIndent = m[1].length;
+    const m = lines[i].match(/^runs:[ \t]*([^\r\n]*)/);
+    if (!m || readScalar(m[1])) continue;
     let keyIndent = null;
     for (let j = i + 1; j < lines.length; j++) {
       const line = lines[j];
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
       const indent = indentOf(line);
-      if (indent <= baseIndent) break;
+      if (indent === 0) break;
       keyIndent ??= indent;
       if (indent !== keyIndent) continue;
       const u = line.match(/^[ \t]*using:[ \t]*([^\r\n]*)/);

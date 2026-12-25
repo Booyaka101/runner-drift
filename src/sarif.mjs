@@ -123,7 +123,7 @@ const RULE_INDEX = new Map(SARIF_RULES.map((rule, i) => [rule.id, i]));
 
 /** Repo-relative POSIX URI suitable for GitHub Code Scanning `artifactLocation.uri`. */
 export function sarifUri(file, env = process.env) {
-  const normalised = annotationPath(file || DEFAULT_LOCK_FILE, env).replace(/^\.\//, '');
+  const normalised = annotationPath(file || DEFAULT_LOCK_FILE, env).replace(/^(?:\.\/)+/, '');
   return normalised || DEFAULT_LOCK_FILE;
 }
 

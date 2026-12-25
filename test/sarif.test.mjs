@@ -314,6 +314,7 @@ test('--sarif rejects an empty path cleanly and action.yml wires sarif-file and 
   assert.match(cap.stderr, /--sarif needs a file path/);
 
   assert.equal(sarifUri('.\\a\\b.yml'), 'a/b.yml');
+  assert.equal(sarifUri('././a/b.yml'), 'a/b.yml');
 
   const yml = await readFile(new URL('../action.yml', import.meta.url), 'utf8');
   assert.match(yml, /^ {2}sarif-file:$/m);

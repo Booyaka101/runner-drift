@@ -22,6 +22,7 @@ import {
   migrationFor,
   migrationStatus,
   normaliseLabel,
+  pathForLabel,
   sameManifestFamily,
 } from './labels.mjs';
 import { diffManifestTools, loadManifest, resolveManifestVersions } from './manifest.mjs';
@@ -597,13 +598,20 @@ export async function runInit(opts, io = process, deps = {}) {
   }
 
   if (opts.all) {
-    const found = concreteLabels(detected.labels);
+    const rawConcrete = concreteLabels(detected.labels);
+    const skippedManifestless = rawConcrete.filter((l) => !pathForLabel(l) && Boolean(deadlineFor(l)));
+    const found = rawConcrete.filter((l) => pathForLabel(l) || !deadlineFor(l));
     const skippedFloating = detected.labels.filter((l) => isFloating(l));
     const skippedSelfHosted = detected.labels.includes(SELF_HOSTED);
     if (!found.length) {
-      if (skippedSelfHosted && !skippedFloating.length) {
+      if (skippedSelfHosted && !skippedFloating.length && !skippedManifestless.length) {
         out(io.stdout, `Only self-hosted runners found in ${detected.dir} — nothing to lock. Skipping.`);
         return EXIT_OK;
+      }
+      if (skippedManifestless.length) {
+        out(io.stderr, `No runner labels with a public manifest found (manifest-less: ${skippedManifestless.join(', ')}).`);
+        out(io.stderr, `Known labels: ${knownLabels().join(', ')}`);
+        return EXIT_USAGE;
       }
       if (skippedFloating.length) {
         out(io.stderr, `Only floating label(s) found (${skippedFloating.join(', ')}), with no concrete runner labels to snapshot.`);
@@ -632,7 +640,7 @@ export async function runInit(opts, io = process, deps = {}) {
     }
 
     const written = await writeLock({ schemaVersion: SCHEMA_VERSION, runners, updatedAt }, lockFile);
-    const skipped = { floating: skippedFloating, selfHosted: skippedSelfHosted };
+    const skipped = { floating: skippedFloating, selfHosted: skippedSelfHosted, manifestless: skippedManifestless };
 
     if (opts.json) {
       out(
@@ -653,6 +661,9 @@ export async function runInit(opts, io = process, deps = {}) {
     if (skippedSelfHosted) {
       out(io.stdout, 'Skipped self-hosted label (use `runner-drift runners` for self-hosted fleets).');
     }
+    if (skippedManifestless.length) {
+      out(io.stdout, `Skipped label(s) without a public manifest: ${skippedManifestless.join(', ')} (retirement countdown still works via --fail-on-retirement).`);
+    }
     for (let i = 0; i < found.length; i++) {
       const l = found[i];
       const { manifest, entry, missing } = snapshots[i];
@@ -663,11 +674,15 @@ export async function runInit(opts, io = process, deps = {}) {
       }
     }
     out(io.stdout, `Wrote ${lockFile} (schemaVersion ${SCHEMA_VERSION}, ${found.length} runner(s))`);
-    for (const l of found) {
+    for (const l of [...found, ...skippedManifestless]) {
       const dl = deadlineFor(l);
       if (dl) {
         out(io.stdout, `Heads up: ${l} is fully unsupported on ${dl.fullyUnsupported} (${dl.source})`);
-        out(io.stdout, `Preview the move:  runner-drift plan --from ${l} --to ${dl.migrateTo[0]}`);
+        if (pathForLabel(l) && pathForLabel(dl.migrateTo[0])) {
+          out(io.stdout, `Preview the move:  runner-drift plan --from ${l} --to ${dl.migrateTo[0]}`);
+        } else {
+          out(io.stdout, `Migrate to: ${dl.migrateTo.join(', ')}`);
+        }
       }
     }
     out(io.stdout, `Next: add the guard step to your workflow (see the README) and commit ${lockFile}.`);
