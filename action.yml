@@ -142,17 +142,18 @@ runs:
         # (exit 127) before any install has run. Invoking from an empty directory
         # removes the ambiguity; --package= does NOT, it is the CWD that matters.
         RD_TMP="$(mktemp -d)"
-        SPEC="runner-drift@${RD_VERSION}"
         case "${RD_PACKAGE:-}" in
-          '') ;;
           *.tgz|*.tar.gz)
-            # npx silently no-ops on an ABSOLUTE .tgz path -- exit 0, nothing
-            # installed, no error to grep for. Copy it in and use a relative
-            # spec, and give the scratch dir its own package.json.
+            # npx silently no-ops on local .tgz specs on npm 10+ (exit 0, nothing
+            # run). Install into the scratch dir and invoke the installed bin directly.
             cp "$(abs "$RD_PACKAGE")" "$RD_TMP/local-package.tgz"
             printf '{"name":"rd-action-scratch","version":"0.0.0","private":true}\n' > "$RD_TMP/package.json"
-            SPEC='./local-package.tgz'
+            ( cd "$RD_TMP" && npm install --no-audit --no-fund --silent ./local-package.tgz && ./node_modules/.bin/runner-drift "${args[@]}" )
             ;;
-          *) SPEC="$RD_PACKAGE" ;;
+          '')
+            ( cd "$RD_TMP" && npx --yes "runner-drift@${RD_VERSION}" "${args[@]}" )
+            ;;
+          *)
+            ( cd "$RD_TMP" && npx --yes "$RD_PACKAGE" "${args[@]}" )
+            ;;
         esac
-        ( cd "$RD_TMP" && npx --yes "$SPEC" "${args[@]}" )

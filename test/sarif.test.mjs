@@ -322,8 +322,8 @@ test('--sarif rejects an empty path cleanly and action.yml wires sarif-file and 
   assert.match(yml, /RD_SARIF_FILE: \$\{\{ inputs\.sarif-file \}\}/);
   assert.match(yml, /args\+=\(--sarif "\$SARIF_ABS"\)/);
   assert.ok(
-    yml.indexOf("printf 'sarif=%s\\n'") < yml.indexOf('npx --yes "$SPEC"'),
-    'sarif output must be written before npx so exit 1 still populates the step output',
+    yml.indexOf("printf 'sarif=%s\\n'") < yml.indexOf('npx --yes'),
+    'sarif output must be written before invoking runner-drift so exit 1 still populates the step output',
   );
 });
 
