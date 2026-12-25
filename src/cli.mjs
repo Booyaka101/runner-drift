@@ -5,6 +5,7 @@
  */
 
 import { parseArgs } from 'node:util';
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1479,8 +1480,19 @@ export async function main(argv = process.argv.slice(2), io = process) {
   }
 }
 
+function sameFile(a, b) {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return path.resolve(a) === path.resolve(b);
+  }
+}
+
+// npm installs bin entries as symlinks on Linux and macOS, so argv[1] points at
+// `node_modules/.bin/runner-drift` rather than `src/cli.mjs`. Resolve real paths
+// before comparing or symlinked CLI invocations silently exit 0 without running.
 const invokedDirectly =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  Boolean(process.argv[1]) && sameFile(process.argv[1], fileURLToPath(import.meta.url));
 
 if (invokedDirectly) {
   main()

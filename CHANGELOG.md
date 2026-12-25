@@ -44,6 +44,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   using the existing shell-tool extractor, with cycle detection, CRLF support,
   and repo-root boundary checks.
 
+### Fixed
+
+- **Symlinked CLI invocations on Linux and macOS no longer silently no-op.**
+  `src/cli.mjs` compared `path.resolve(process.argv[1])` against
+  `import.meta.url`, which disagreed whenever npm exposed the binary through a
+  `node_modules/.bin/runner-drift` symlink (affecting `npx` and local/global
+  installs on POSIX). Both paths are now resolved via `realpathSync()` before
+  comparing, and `action.yml` installs local `.tgz` overrides explicitly.
+
 ## [1.5.0] - 2026-10-26
 
 ### Added
