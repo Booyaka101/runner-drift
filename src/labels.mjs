@@ -75,10 +75,31 @@ const MACOS_14_BROWNOUTS = [
   '2026-10-30',
 ];
 
+const MACOS_15_BROWNOUTS = [
+  '2027-11-01',
+  '2027-11-08',
+  '2027-11-12',
+  '2027-11-15',
+  '2027-11-19',
+  '2027-11-22',
+  '2027-11-23',
+  '2027-11-24',
+];
+
+const MACOS_15_BASE = {
+  deprecationStart: '2027-08-02',
+  fullyUnsupported: '2027-11-29',
+  brownouts: MACOS_15_BROWNOUTS,
+  brownoutWindow: '14:00-00:00 UTC',
+  source: 'https://github.com/actions/runner-images/issues/15456',
+  sourceRef: 'actions/runner-images#15456',
+};
+
 /**
  * Deprecation deadlines, transcribed from the announcement issues.
  * Verified 2026-08-05 against the linked issues; macOS 14 brownout dates and
- * the large/xlarge rows re-verified 2026-08-12 against #13518.
+ * the large/xlarge rows re-verified 2026-08-12 against #13518; macOS 15
+ * schedule verified against #15456.
  */
 export const DEADLINES = {
   'ubuntu-22.04': {
@@ -135,6 +156,27 @@ export const DEADLINES = {
     migrateTo: ['macos-latest-xlarge', 'macos-15-xlarge', 'macos-26-xlarge'],
     source: 'https://github.com/actions/runner-images/issues/13518',
     sourceRef: 'actions/runner-images#13518',
+  },
+  'macos-15': {
+    ...MACOS_15_BASE,
+    migrateTo: ['macos-26', 'macos-latest'],
+  },
+  'macos-15-arm64': {
+    ...MACOS_15_BASE,
+    migrateTo: ['macos-26-arm64', 'macos-26'],
+  },
+  // No separate readme in runner-images, hence no LABEL_PATHS entry: countdown only.
+  'macos-15-intel': {
+    ...MACOS_15_BASE,
+    migrateTo: ['macos-26', 'macos-latest'],
+  },
+  'macos-15-large': {
+    ...MACOS_15_BASE,
+    migrateTo: ['macos-26-xlarge', 'macos-latest-xlarge'],
+  },
+  'macos-15-xlarge': {
+    ...MACOS_15_BASE,
+    migrateTo: ['macos-26-xlarge', 'macos-latest-xlarge'],
   },
 };
 

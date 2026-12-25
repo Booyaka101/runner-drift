@@ -264,18 +264,20 @@ export function annotation(kind, title, message, site = null) {
   return `::${kind} ${where}title=${escapeAnnotation(title)}::${escapeAnnotation(message)}`;
 }
 
+/** Plain sentence describing one tool drift diff, shared by annotations and SARIF. */
+export function driftMessage(d, attribution = {}, label = '') {
+  const a = lookup(attribution, d.tool);
+  const where = a ? ` — shipped by ${a.imageVersion ?? a.sha.slice(0, 7)} ${a.url}` : '';
+  const sev = d.severity.toUpperCase();
+  const detail = d.detail === sev ? sev : `${sev}: ${d.detail}`;
+  return `${d.tool} drifted on ${label}: ${d.from.join(', ') || '(absent)'} -> ${d.to.join(', ') || '(absent)'} (${detail})${where}`;
+}
+
 /** `::warning ...` lines for the workflow log. */
 export function annotations(diffs, attribution = {}, label = '') {
   return diffs
     .filter((d) => d.changed)
-    .map((d) => {
-      const a = lookup(attribution, d.tool);
-      const where = a ? ` — shipped by ${a.imageVersion ?? a.sha.slice(0, 7)} ${a.url}` : '';
-      const sev = d.severity.toUpperCase();
-      const detail = d.detail === sev ? sev : `${sev}: ${d.detail}`;
-      const msg = `${d.tool} drifted on ${label}: ${d.from.join(', ') || '(absent)'} -> ${d.to.join(', ') || '(absent)'} (${detail})${where}`;
-      return annotation('warning', `runner-drift: ${d.tool} ${d.severity}`, msg);
-    });
+    .map((d) => annotation('warning', `runner-drift: ${d.tool} ${d.severity}`, driftMessage(d, attribution, label)));
 }
 
 export function notice(message) {
@@ -313,7 +315,7 @@ export function retirementFindings(labelSites, { now = new Date(), days } = {}) 
   return findings;
 }
 
-function retirementMessage(s) {
+export function retirementMessage(s) {
   const migrate = `Migrate to ${s.migrateTo.join(', ')}.`;
   if (s.retired) {
     return `${s.label} retired ${plural(Math.abs(s.daysToUnsupported), 'day')} ago — fully unsupported since ${s.fullyUnsupported}. ${migrate} See ${s.source}`;
@@ -580,7 +582,7 @@ function nameList(names, max = 5) {
  * so an UNKNOWN-VERSION row does not annotate files over a version nobody can
  * date, and an OK row does not annotate them at all.
  */
-function dueSites(group) {
+export function dueSites(group) {
   const dated =
     group.status === RUNNER_STATUS.RUNTIME_DUE ||
     group.status === RUNNER_STATUS.REGISTRATION_DUE ||
@@ -1000,6 +1002,22 @@ function verdictPath(node) {
   return [node, ...verdictPath(next)];
 }
 
+/** Message and title for one failing or unresolved action reference. */
+export function actionAnnotationDetail(ref, survey) {
+  const failing = ref.status === REF_STATUS.FAIL;
+  const chain = verdictPath(ref);
+  const leaf = chain[chain.length - 1];
+  const via = chain.length === 1 ? '' : ` (via ${chain.map((n) => n.ref).join(' -> ')})`;
+  const advice = adviceCell(leaf);
+  const message = failing
+    ? `${leaf.ref} runs on ${runtimeCell(leaf)}${via}, which GitHub removes from the hosted runners on ${survey.removalDate}${countdownSuffix(survey.daysLeft)}. ${advice ? `${advice}. ` : ''}See ${survey.source}`
+    : `${ref.ref} could not be resolved${via}: ${leaf.reason ?? 'no reason recorded'}. Read it as unchecked, not as safe.`;
+  const title = failing
+    ? `runner-drift: ${leaf.ref} is ${runtimeCell(leaf)}`
+    : `runner-drift: ${ref.ref} unresolved`;
+  return { failing, leaf, title, message };
+}
+
 /**
  * `::error` on every line that writes a failing reference, `::warning` on one
  * that could not be resolved. Both name the whole chain, because the line says
@@ -1008,18 +1026,8 @@ function verdictPath(node) {
 export function actionsAnnotations(survey) {
   const lines = [];
   for (const ref of survey.references) {
-    const failing = ref.status === REF_STATUS.FAIL;
-    if (!failing && ref.status !== REF_STATUS.UNKNOWN) continue;
-    const path = verdictPath(ref);
-    const leaf = path[path.length - 1];
-    const via = path.length === 1 ? '' : ` (via ${path.map((n) => n.ref).join(' -> ')})`;
-    const advice = adviceCell(leaf);
-    const message = failing
-      ? `${leaf.ref} runs on ${runtimeCell(leaf)}${via}, which GitHub removes from the hosted runners on ${survey.removalDate}${countdownSuffix(survey.daysLeft)}. ${advice ? `${advice}. ` : ''}See ${survey.source}`
-      : `${ref.ref} could not be resolved${via}: ${leaf.reason ?? 'no reason recorded'}. Read it as unchecked, not as safe.`;
-    const title = failing
-      ? `runner-drift: ${leaf.ref} is ${runtimeCell(leaf)}`
-      : `runner-drift: ${ref.ref} unresolved`;
+    if (ref.status !== REF_STATUS.FAIL && ref.status !== REF_STATUS.UNKNOWN) continue;
+    const { failing, title, message } = actionAnnotationDetail(ref, survey);
     for (const site of ref.where) {
       lines.push(annotation(failing ? 'error' : 'warning', title, message, site));
     }

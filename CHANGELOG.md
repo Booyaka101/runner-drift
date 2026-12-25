@@ -4,6 +4,46 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-25
+
+### Added
+
+- **Multi-runner matrix lockfiles (`schemaVersion: 2`) and `runner-drift init --all`.**
+  Matrix workflows can now snapshot every concrete runner label into a single
+  `runner-lock.json` (`{ schemaVersion: 2, runners: { [label]: { imageOS, imageVersion, tools, updatedAt } }, updatedAt }`).
+  `init --all` skips floating labels (`ubuntu-latest`, etc.) and `self-hosted`
+  with an explicit note, while single-label `runner-drift init` stays
+  backwards-compatible on `schemaVersion: 1`.
+- `readLock()` accepts both `schemaVersion: 1` and `schemaVersion: 2` (with
+  helpers `getRunnerEntry(lock, label)` and `setRunnerEntry(lock, label, entry)`
+  exported from `src/lock.mjs` and `src/index.mjs`) and rejects unknown schema
+  versions with `LOCK_VERSION`.
+- On a v2 lockfile, `runner-drift guard` resolves only the current job's runner
+  label (`--label`, `ImageOS`, or `sameManifestFamily`), diffs only that
+  runner's locked tools, and leaves every sibling runner entry untouched when
+  updating the lockfile.
+- **Zero-dependency SARIF 2.1.0 output (`src/sarif.mjs`, `--sarif <path>`, `sarif-file` / `sarif`).**
+  Exports `buildSarif({ toolVersion, drift, retirement, migration, actions, runners })`
+  and `writeSarif()`, registering seven stable rules: `RD/tool-drift-major`,
+  `RD/tool-drift-minor`, `RD/tool-drift-patch`, `RD/runner-retirement`,
+  `RD/runner-migration`, `RD/action-node20-removed`, and
+  `RD/self-hosted-deprecation`. Emits repo-relative POSIX URIs, 1-indexed
+  `startLine`/`startColumn` regions (anchoring non-file tool drift to the
+  lockfile at line 1), deterministic `partialFingerprints`, and `results: []` on
+  clean runs. Wired into `guard`, `actions`, and `runners` via `--sarif <path>`,
+  and into `action.yml` via `sarif-file` input and `sarif` output (populated
+  before execution so `if: always()` upload steps work when the gate exits 1).
+- **`macos-15` lifecycle deadlines.** Added `macos-15`, `macos-15-intel`,
+  `macos-15-arm64`, `macos-15-large`, and `macos-15-xlarge` to `DEADLINES`
+  (`deprecationStart: '2027-08-02'`, `fullyUnsupported: '2027-11-29'`, eight
+  scheduled November 2027 brownouts, migration targets, citing
+  [actions/runner-images#15456](https://github.com/actions/runner-images/issues/15456)).
+- **Local composite action tool detection.** `detect()` now follows local
+  composite action steps (`uses: ./.github/actions/<name>`) into their
+  `action.yml` or `action.yaml` `run:` blocks and nested `uses:` references
+  using the existing shell-tool extractor, with cycle detection, CRLF support,
+  and repo-root boundary checks.
+
 ## [1.5.0] - 2026-10-26
 
 ### Added
@@ -435,6 +475,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   the lock, since that is the list it is about to compare. Both lanes now read
   `--tools`, then the lock, then the scan.
 
+[1.6.0]: https://github.com/Booyaka101/runner-drift/releases/tag/v1.6.0
 [1.5.0]: https://github.com/Booyaka101/runner-drift/releases/tag/v1.5.0
 [1.4.1]: https://github.com/Booyaka101/runner-drift/releases/tag/v1.4.1
 [1.4.0]: https://github.com/Booyaka101/runner-drift/releases/tag/v1.4.0

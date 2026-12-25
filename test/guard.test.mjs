@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { loaderFor, runGuard, EXIT_OK, EXIT_DRIFT, EXIT_USAGE } from '../src/cli.mjs';
-import { readLock, writeLock, SCHEMA_VERSION } from '../src/lock.mjs';
+import { readLock, writeLock, LEGACY_SCHEMA_VERSION } from '../src/lock.mjs';
 import { captureIO, fixtureLoader, FIXTURES, jsonOf, readFixture, stubApi } from './helpers.mjs';
 
 async function tmp() {
@@ -221,7 +221,7 @@ test('first run with no lock creates one and exits 0 with "baseline recorded"', 
     assert.match(r.stdout, /baseline recorded/);
 
     const lock = await readLock(lockFile);
-    assert.equal(lock.schemaVersion, SCHEMA_VERSION);
+    assert.equal(lock.schemaVersion, LEGACY_SCHEMA_VERSION);
     assert.equal(lock.label, 'ubuntu-22.04');
     assert.equal(lock.imageVersion, IMAGE);
     assert.equal(lock.tools['Node.js'].source, 'probe');
@@ -275,7 +275,7 @@ test('a lock file naming a tool after a property of Object is handled like any o
     // but an object literal would set the prototype instead.
     await writeFile(
       lockFile,
-      `{"schemaVersion":${SCHEMA_VERSION},"label":"ubuntu-22.04","imageOS":"ubuntu22",`
+      `{"schemaVersion":${LEGACY_SCHEMA_VERSION},"label":"ubuntu-22.04","imageOS":"ubuntu22",`
         + `"imageVersion":"${IMAGE}","tools":{`
         + `"constructor":{"versions":["1.0.0"],"source":"manifest"},`
         + `"__proto__":{"versions":["2.0.0"],"source":"manifest"}}}`,

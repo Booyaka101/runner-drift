@@ -43,7 +43,11 @@ inputs:
   version:
     description: 'npm version of runner-drift to run.'
     required: false
-    default: '1.5.0'
+    default: '1.6.0'
+  sarif-file:
+    description: 'Path to write a SARIF 2.1.0 report for GitHub Code Scanning (guard, actions, runners). Empty disables.'
+    required: false
+    default: ''
   package:
     description: 'Override the npm spec, e.g. a local .tgz built in the same job. Mainly for testing this action before the version it requests exists on npm.'
     required: false
@@ -68,6 +72,9 @@ outputs:
   will-fail-count:
     description: 'How many action references stop working when Node 20 is removed (mode: actions).'
     value: ${{ steps.drift.outputs.will-fail-count }}
+  sarif:
+    description: 'Path to the SARIF 2.1.0 report written when sarif-file is set.'
+    value: ${{ steps.drift.outputs.sarif }}
 
 runs:
   using: 'composite'
@@ -87,6 +94,7 @@ runs:
         RD_LOCK_FILE: ${{ inputs.lock-file }}
         RD_WORKFLOWS: ${{ inputs.workflows }}
         RD_VERSION: ${{ inputs.version }}
+        RD_SARIF_FILE: ${{ inputs.sarif-file }}
         RD_PACKAGE: ${{ inputs.package }}
       run: |
         set -euo pipefail
@@ -122,6 +130,11 @@ runs:
             exit 2
             ;;
         esac
+        if [ -n "$RD_SARIF_FILE" ]; then
+          SARIF_ABS="$(abs "$RD_SARIF_FILE")"
+          args+=(--sarif "$SARIF_ABS")
+          printf 'sarif=%s\n' "$RD_SARIF_FILE" >> "$GITHUB_OUTPUT"
+        fi
         # npx resolves a bin against the CWD's package.json first. In a checkout
         # whose package.json is itself named runner-drift at the same version --
         # i.e. this repo -- it decides the package is already present, looks for

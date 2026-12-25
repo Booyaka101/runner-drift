@@ -33,7 +33,21 @@ export {
 } from './detect.mjs';
 export { probeTool, probeTools, isProbeable, PROBES } from './probe.mjs';
 export { diffTool, diffToolMaps, shouldFail, maxSeverity, severityBetween, compareVersions, compareDottedNumbers } from './diff.mjs';
-export { readLock, writeLock, lockPayload, emptyLock, toVersionMap, SCHEMA_VERSION, DEFAULT_LOCK_FILE } from './lock.mjs';
+export {
+  readLock,
+  writeLock,
+  lockPayload,
+  emptyLock,
+  emptyMatrixLock,
+  getRunnerEntry,
+  setRunnerEntry,
+  isMatrixLock,
+  toVersionMap,
+  SCHEMA_VERSION,
+  LEGACY_SCHEMA_VERSION,
+  DEFAULT_LOCK_FILE,
+} from './lock.mjs';
+export { buildSarif, writeSarif, sarifUri, SARIF_VERSION, SARIF_SCHEMA, RULE_IDS, SARIF_RULES } from './sarif.mjs';
 export {
   planReport,
   stepSummaryMarkdown,

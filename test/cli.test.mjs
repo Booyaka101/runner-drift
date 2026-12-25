@@ -58,7 +58,8 @@ test('every flag --help advertises actually parses', async () => {
   for (const flag of flags) {
     if (flag === 'help' || flag === 'version') continue;
     // A bad value is fine; "Unknown option" means the flag does not exist.
-    for (const argv of [['guard', `--${flag}`], ['guard', `--${flag}`, 'x']]) {
+    // `--as-of bad` fails after parseArgs so value flags like `--sarif x` do not write to cwd.
+    for (const argv of [['guard', '--as-of', 'bad', `--${flag}`], ['guard', '--as-of', 'bad', `--${flag}`, 'x']]) {
       const r = await run(argv);
       assert.ok(
         !r.stderr.includes(`Unknown option '--${flag}'`),
