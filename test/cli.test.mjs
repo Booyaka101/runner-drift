@@ -58,7 +58,8 @@ test('every flag --help advertises actually parses', async () => {
   for (const flag of flags) {
     if (flag === 'help' || flag === 'version') continue;
     // A bad value is fine; "Unknown option" means the flag does not exist.
-    for (const argv of [['guard', `--${flag}`], ['guard', `--${flag}`, 'x']]) {
+    // `--as-of bad` fails after parseArgs so value flags like `--sarif x` do not write to cwd.
+    for (const argv of [['guard', '--as-of', 'bad', `--${flag}`], ['guard', '--as-of', 'bad', `--${flag}`, 'x']]) {
       const r = await run(argv);
       assert.ok(
         !r.stderr.includes(`Unknown option '--${flag}'`),
@@ -173,6 +174,34 @@ test('--as-of reads a time with no zone in UTC, like the countdowns it moves', a
     }
   } finally {
     if (saved !== undefined) process.env.ImageVersion = saved;
+  }
+});
+
+test('invoking src/cli.mjs through a symlink executes the CLI', async (t) => {
+  const { mkdtemp, rm, symlink } = await import('node:fs/promises');
+  const { spawnSync } = await import('node:child_process');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'runner-drift-link-'));
+  const target = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+  const link = path.join(dir, 'runner-drift');
+  try {
+    try {
+      await symlink(target, link);
+    } catch (err) {
+      if (err.code === 'EPERM') {
+        t.skip('symlinks require elevated privileges on this Windows host');
+        return;
+      }
+      throw err;
+    }
+    const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    const res = spawnSync(process.execPath, [link, '--version'], { encoding: 'utf8' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), pkg.version);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

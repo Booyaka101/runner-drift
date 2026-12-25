@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
-import { readLock, writeLock, emptyLock, toVersionMap, SCHEMA_VERSION } from '../src/lock.mjs';
+import { readLock, writeLock, emptyLock, toVersionMap, LEGACY_SCHEMA_VERSION } from '../src/lock.mjs';
 import { DriftError } from '../src/http.mjs';
 
 async function tmp() {
@@ -27,7 +27,7 @@ test('lock round-trips exactly', async () => {
     const written = await writeLock(input, file);
     const read = await readLock(file);
     assert.deepEqual(read, written);
-    assert.deepEqual(read, { schemaVersion: SCHEMA_VERSION, ...input });
+    assert.deepEqual(read, { schemaVersion: LEGACY_SCHEMA_VERSION, ...input });
 
     // and it is pretty-printed JSON with a trailing newline
     const raw = await readFile(file, 'utf8');

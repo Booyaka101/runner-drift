@@ -55,12 +55,26 @@ jobs:
         with:
           package: ${{ steps.pack.outputs.tarball }}
 
-      - name: 'Action runtimes (composite action, mode: actions)'
+      - name: 'Action runtimes (composite action, mode: actions + SARIF)'
+        id: actions-tarball
         uses: ./
         with:
           mode: actions
           warn-only: true
+          sarif-file: actions.sarif
           package: ${{ steps.pack.outputs.tarball }}
+
+      - name: Verify composite action SARIF output
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.actions-tarball.outputs.sarif }}" = "actions.sarif"
+          node -e '
+            const fs = require("node:fs");
+            const s = JSON.parse(fs.readFileSync("actions.sarif", "utf8"));
+            if (s.version !== "2.1.0" || !Array.isArray(s.runs?.[0]?.results)) process.exit(1);
+            console.log(`SARIF 2.1.0 verified: ${s.runs[0].tool.driver.rules.length} rules, ${s.runs[0].results.length} results`);
+          '
 
       # Second: the same action resolving from npm inside its own repo — the case
       # that used to fail with exit 127 because npx resolves a bin against the

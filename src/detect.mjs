@@ -753,6 +753,20 @@ export function extractSetupActions(text) {
   return setupTools(extractUses(text));
 }
 
+const MAX_LOCAL_ACTION_DEPTH = 5;
+const LOCAL_ACTION_FILES = ['action.yml', 'action.yaml'];
+
+/** Extract shell commands and canonical tools from a YAML document's steps. */
+function extractStepTools(text, uses = extractUses(text)) {
+  const commands = new Set();
+  for (const script of extractRunScripts(text)) {
+    for (const c of commandsInScript(script)) commands.add(c);
+  }
+  const tools = new Set([...commands].map((c) => canonicalTool(c)));
+  for (const t of setupTools(uses)) tools.add(t);
+  return { commands, tools };
+}
+
 /** Analyse one workflow document. */
 export function analyseWorkflow(text, file = null) {
   const walk = walkLabels(text);
@@ -762,12 +776,7 @@ export function analyseWorkflow(text, file = null) {
   const floatingSites = sites.filter((s) => isFloating(s.label));
   const runsOnTargets = targetsIn(walk, file);
   const uses = extractUses(text, file);
-  const commands = new Set();
-  for (const script of extractRunScripts(text)) {
-    for (const c of commandsInScript(script)) commands.add(c);
-  }
-  const tools = new Set([...commands].map((c) => canonicalTool(c)));
-  for (const t of setupTools(uses)) tools.add(t);
+  const { commands, tools } = extractStepTools(text, uses);
   return {
     file,
     labels,
@@ -778,6 +787,78 @@ export function analyseWorkflow(text, file = null) {
     commands: [...commands].sort(),
     tools: [...tools].sort(),
   };
+}
+
+/**
+ * Repo root for resolving local `./.github/actions/...` references.
+ * Recognises `.github/workflows` (or a file inside it) and walks up two levels;
+ * otherwise stays at the target's directory so isolated fixture folders never
+ * leak into the outer repository.
+ */
+function repoRootFor(workflowsTarget, isFile) {
+  const wfDir = path.resolve(isFile ? path.dirname(workflowsTarget) : workflowsTarget);
+  const parent = path.dirname(wfDir);
+  if (path.basename(wfDir).toLowerCase() === 'workflows' && path.basename(parent).toLowerCase() === '.github') {
+    return path.dirname(parent);
+  }
+  return wfDir;
+}
+
+async function readLocalComposite(repoRoot, ref) {
+  if (typeof ref !== 'string' || !ref.startsWith('./') || WORKFLOW_EXT.test(ref)) return null;
+  const dir = path.resolve(repoRoot, ref);
+  const rel = path.relative(repoRoot, dir);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  for (const name of LOCAL_ACTION_FILES) {
+    const file = path.join(dir, name);
+    try {
+      const text = await readFile(file, 'utf8');
+      return { file, text };
+    } catch {
+      // Try next filename spelling.
+    }
+  }
+  return null;
+}
+
+/** True when `action.yml` declares top-level `runs.using: composite` (CRLF- and comment-safe). */
+function isCompositeAction(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^runs:[ \t]*([^\r\n]*)/);
+    if (!m || readScalar(m[1])) continue;
+    let keyIndent = null;
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j];
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const indent = indentOf(line);
+      if (indent === 0) break;
+      keyIndent ??= indent;
+      if (indent !== keyIndent) continue;
+      const u = line.match(/^[ \t]*using:[ \t]*([^\r\n]*)/);
+      if (u) return readScalar(u[1]).toLowerCase() === 'composite';
+    }
+  }
+  return false;
+}
+
+/**
+ * Follow local composite action references (`uses: ./.github/actions/<name>`)
+ * and scan their `run:` blocks and nested steps using the same extractor.
+ */
+async function scanLocalComposites(usesSites, repoRoot, tools, visited = new Set(), depth = 0) {
+  if (depth >= MAX_LOCAL_ACTION_DEPTH) return;
+  for (const { ref } of usesSites) {
+    const doc = await readLocalComposite(repoRoot, ref);
+    if (!doc || visited.has(doc.file)) continue;
+    visited.add(doc.file);
+    if (!isCompositeAction(doc.text)) continue;
+    const nestedUses = extractUses(doc.text, doc.file);
+    const { tools: found } = extractStepTools(doc.text, nestedUses);
+    for (const t of found) tools.add(t);
+    await scanLocalComposites(nestedUses, repoRoot, tools, visited, depth + 1);
+  }
 }
 
 async function listWorkflowFiles(dir) {
@@ -809,7 +890,8 @@ export async function detect(workflowsPath) {
   } catch {
     s = null;
   }
-  if (s?.isFile()) {
+  const isFile = Boolean(s?.isFile());
+  if (isFile) {
     files = [target];
   } else {
     files = await listWorkflowFiles(target);
@@ -847,6 +929,8 @@ export async function detect(workflowsPath) {
     uses.push(...r.uses);
     for (const t of r.tools) tools.add(t);
   }
+
+  await scanLocalComposites(uses, repoRootFor(target, isFile), tools);
 
   return {
     dir: target,

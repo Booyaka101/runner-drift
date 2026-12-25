@@ -7,7 +7,7 @@
 
 <br /><br />
 
-<a href="#quick-start"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg" /><img alt="Quick Start" src=".github/assets/btn-1-dark.svg" height="34" /></picture></a>&nbsp;&nbsp;<a href="https://github.com/Booyaka101/runner-drift/releases/tag/v1.5.0"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" /><img alt="Release v1.5.0" src=".github/assets/btn-2-dark.svg" height="34" /></picture></a>&nbsp;&nbsp;<a href="https://www.npmjs.com/package/runner-drift"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" /><img alt="npm package" src=".github/assets/btn-3-dark.svg" height="34" /></picture></a>
+<a href="#quick-start"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg" /><img alt="Quick Start" src=".github/assets/btn-1-dark.svg" height="34" /></picture></a>&nbsp;&nbsp;<a href="https://github.com/Booyaka101/runner-drift/releases/tag/v1.6.0"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" /><img alt="Release v1.6.0" src=".github/assets/btn-2-dark.svg" height="34" /></picture></a>&nbsp;&nbsp;<a href="https://www.npmjs.com/package/runner-drift"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" /><img alt="npm package" src=".github/assets/btn-3-dark.svg" height="34" /></picture></a>
 
 <br /><br />
 
@@ -467,6 +467,62 @@ runner-drift plan --from macos-15 --to xcode-27 --tools Xcode
 
 </details>
 
+<details>
+<summary><strong>Multi-runner matrix lockfiles (<code>init --all</code>, <code>schemaVersion: 2</code>) &amp; composite action scanning</strong></summary>
+
+Matrix workflows targeting multiple operating systems can lock every concrete runner label into one `schemaVersion: 2` lockfile with `runner-drift init --all`. Floating labels (`ubuntu-latest`, etc.) and `self-hosted` are skipped with a clear note. Local composite actions referenced via `uses: ./.github/actions/<name>` have their `action.yml`/`action.yaml` `run:` steps scanned automatically for tools.
+
+Real output on a `[ubuntu-24.04, macos-15, windows-2025]` matrix workflow whose `.github/actions/build/action.yml` invokes `cmake` (live manifests on 2026-12-25):
+
+```text
+$ runner-drift init --all
+Scanned 1 workflow file(s) in .github/workflows
+Runner label: macos-15 (image 20261215.0925.1, macOS 15.8.3 (24H241)) - locked 1 tool(s): CMake
+Runner label: ubuntu-24.04 (image 20261129.29.1, 24.04.5 LTS) - locked 1 tool(s): CMake
+Runner label: windows-2025 (image 20261213.363.1, 10.0.26100 Build 34034) - locked 1 tool(s): CMake
+Wrote runner-lock.json (schemaVersion 2, 3 runner(s))
+Heads up: macos-15 is fully unsupported on 2027-11-29 (https://github.com/actions/runner-images/issues/15456)
+Preview the move:  runner-drift plan --from macos-15 --to macos-26
+Next: add the guard step to your workflow (see the README) and commit runner-lock.json.
+```
+
+In CI, `runner-drift guard` resolves only the current job's runner label (`--label`, `ImageOS`, or `sameManifestFamily`), diffs only that runner's locked tools, and leaves every sibling runner entry untouched when updating. Single-label `runner-drift init` and existing `schemaVersion: 1` lockfiles remain fully supported.
+
+</details>
+
+<details>
+<summary><strong>SARIF 2.1.0 Code Scanning output (<code>--sarif</code>, <code>sarif-file</code>)</strong></summary>
+
+Pass `--sarif <path>` to `guard`, `actions`, or `runners` (or set `sarif-file` on the action) to write a zero-dependency SARIF 2.1.0 log ready for `github/codeql-action/upload-sarif@v3`.
+
+```yaml
+      - id: drift
+        uses: Booyaka101/runner-drift@v1
+        with:
+          fail-on-retirement: 365
+          sarif-file: drift.sarif
+      - if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.drift.outputs.sarif }}
+```
+
+Stable rule IDs registered in `runs[0].tool.driver.rules`:
+
+| Rule ID | Default level | Lane |
+| --- | --- | --- |
+| `RD/tool-drift-major` | `error` | Major, added, or removed tool drift (anchored to lockfile line 1) |
+| `RD/tool-drift-minor` | `warning` | Minor tool drift (anchored to lockfile line 1) |
+| `RD/tool-drift-patch` | `note` | Patch tool drift (anchored to lockfile line 1) |
+| `RD/runner-retirement` | `error` | Pinned runner image retirement or brownout (`runs-on:` line/col) |
+| `RD/runner-migration` | `warning` | Floating runner label migration window (`runs-on:` line/col) |
+| `RD/action-node20-removed` | `error` | Action runtime removed with Node 20 (`uses:` line/col) |
+| `RD/self-hosted-deprecation` | `error` | Self-hosted runner agent deprecation (matched `runs-on:` line/col) |
+
+Each result carries repo-relative POSIX URIs, 1-indexed `startLine`/`startColumn` regions, and deterministic `partialFingerprints.primaryLocationLineHash`. Clean runs emit valid SARIF 2.1.0 with `results: []`.
+
+</details>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg" />
@@ -499,7 +555,8 @@ Metrics above are verified locally on Node 22+ via `node --test` against recorde
 | `--workflows <path>` | all | `.github/workflows` | Workflow directory **or** a single workflow file |
 | `--lock-file <path>` | `init`, `guard` | `runner-lock.json` | Lock file location |
 | `--tools <a,b,c>` | all | detected | Override detection. Aliases (`python`, `npx`, `clang++`, `g++`, `javac`, ...) resolve to manifest names; anything else is matched case-insensitively |
-| `--label <label>` | `init` | detected | Explicit runner label |
+| `--label <label>` | `init`, `guard` | detected | Explicit runner label |
+| `--all` | `init` | off | Snapshot every concrete runner label into one `schemaVersion: 2` lockfile |
 | `--from` / `--to` | `plan` | - | Runner labels to compare. `--to` is required unless `--from` is a floating label with an announced migration |
 | `--fail-on <level>` | `guard` | never fail | `major`, `minor` or `any` |
 | `--fail-on-retirement <days>` | `guard` | off | Fail when a pinned label retires or browns out within N days |
@@ -509,6 +566,7 @@ Metrics above are verified locally on Node 22+ via `node --test` against recorde
 | `--fail-on-deprecation <days>` | `runners`, `guard` | report only, window 30 | Set the window **and** fail when a runner version's support ends inside it |
 | `--warn-only` | `actions` | off | Report every failing `uses:` and still exit 0 |
 | `--fail-on-unknown` | `actions` | off | Also fail when a `uses:` cannot be resolved to a runtime |
+| `--sarif <path>` | `guard`, `actions`, `runners` | off | Write a SARIF 2.1.0 report for GitHub Code Scanning |
 | `--json` | all | off | Machine-readable output |
 | `--no-summary` | `guard`, `runners`, `actions` | on | Skip the `$GITHUB_STEP_SUMMARY` write |
 | `--no-update-lock` | `guard` | on | Report drift but leave the lock file untouched |
@@ -533,11 +591,12 @@ Exit codes: `0` success (including "drift found" without `--fail-on`, a refused 
 | `tools` | `''` | Comma-separated override |
 | `lock-file` | `runner-lock.json` | Lock file path |
 | `workflows` | `.github/workflows` | Scanned when there is no lock yet |
-| `version` | `1.5.0` | npm version of `runner-drift` to run |
+| `version` | `1.6.0` | npm version of `runner-drift` to run |
+| `sarif-file` | `''` | Path to write a SARIF 2.1.0 report (`guard`, `actions`, `runners`); empty disables |
 | `package` | `''` | Override the npm spec, e.g. a `.tgz` built in the same job. Only useful for testing the action before the version it requests is published |
 | `github-token` | `${{ github.token }}` | Rate limit, plus the runner listing for `fail-on-deprecation` (which the default token cannot read) |
 
-Outputs: `lock-file` is the lock path that was read or written (`mode: guard`); `will-fail-count` is how many action references stop working when Node 20 is removed (`mode: actions`).
+Outputs: `lock-file` is the lock path that was read or written (`mode: guard`); `will-fail-count` is how many action references stop working when Node 20 is removed (`mode: actions`); `sarif` is the SARIF report path when `sarif-file` is set.
 
 `mode` defaults to `guard`. `mode: runners` surveys the repository the job is running in; for an org-wide survey, run `npx runner-drift runners --org ...` in a plain `run:` step.
 
@@ -679,6 +738,8 @@ Failing first, then unknown, then ok (trimmed to one failing and one ok referenc
 
 #### `runner-lock.json`
 
+Single-runner (`schemaVersion: 1`, backwards-compatible):
+
 ```json
 {
   "schemaVersion": 1,
@@ -693,6 +754,29 @@ Failing first, then unknown, then ok (trimmed to one failing and one ok referenc
 }
 ```
 
+Multi-runner matrix (`schemaVersion: 2`, created by `runner-drift init --all`):
+
+```json
+{
+  "schemaVersion": 2,
+  "runners": {
+    "ubuntu-24.04": {
+      "imageOS": "ubuntu24",
+      "imageVersion": "20261129.29.1",
+      "tools": { "CMake": { "versions": ["3.31.6"], "source": "manifest" } },
+      "updatedAt": "2026-12-25T11:20:59.655Z"
+    },
+    "macos-15": {
+      "imageOS": "macos15",
+      "imageVersion": "20261215.0925.1",
+      "tools": { "CMake": { "versions": ["4.4.3"], "source": "manifest" } },
+      "updatedAt": "2026-12-25T11:20:59.655Z"
+    }
+  },
+  "updatedAt": "2026-12-25T11:20:59.655Z"
+}
+```
+
 `guard` probes the tool directly (`python3 --version`, `clang --version`, `java -version`, ...) when it can, falling back to the manifest for that exact image version. A tool the manifest cannot answer for (unreadable manifest or missing heading with no probe recipe) is listed under `notCompared` in `--json`, warned on, and preserved in the lock. A tool with a probe recipe that is missing from both the machine and the manifest is reported as removed.
 
 </details>
@@ -702,7 +786,7 @@ Failing first, then unknown, then ok (trimmed to one failing and one ok referenc
 
 `ubuntu-22.04`, `ubuntu-24.04`, `ubuntu-26.04` (+ `-arm`), `windows-2022`, `windows-2025`, `macos-14`, `macos-15`, `macos-26` (+ `-arm64`), `xcode-27`, `xcode-27-xlarge` (both arm64, macOS 27).
 
-Deadline data covers images with an announced retirement date: `ubuntu-22.04` (+ arm) and `macos-14` (+ arm64, `-large`, `-xlarge`). The macOS 14 large/xlarge labels have no public manifest, so they get the retirement countdown and `--fail-on-retirement`, not the tool diff.
+Deadline data covers images with an announced retirement date: `ubuntu-22.04` (+ arm), `macos-14` (+ arm64, `-large`, `-xlarge`), and `macos-15` (+ `-intel`, `-arm64`, `-large`, `-xlarge`, deprecating 2027-08-02 and unsupported 2027-11-29 per [#15456](https://github.com/actions/runner-images/issues/15456)). The `-intel`, `-large`, and `-xlarge` macOS labels have no separate public manifest, so they get the retirement countdown and `--fail-on-retirement`, not the tool diff.
 
 Migration data covers floating labels with an announced move: `ubuntu-latest` (`ubuntu-24.04` -> `ubuntu-26.04`, 2026-10-19 to 2026-11-19, [#14748](https://github.com/actions/runner-images/issues/14748)). That issue covers the x64 label only, so `ubuntu-latest-arm` has no entry. `MIGRATIONS` in `src/labels.mjs` is separate from `DEADLINES`.
 
@@ -713,9 +797,9 @@ Migration data covers floating labels with an announced move: `ubuntu-latest` (`
 
 - **Floating labels are refused except where GitHub said otherwise.** `plan` refuses floating labels unless present in `MIGRATIONS` (and still refuses a floating `--to`). `guard` reads the real label from `ImageOS` at run time.
 - **Migration windows are a hardcoded table** covering announced moves only; GitHub publishes no feed for these.
-- **Image deadlines are a hardcoded table; runner-version deadlines are not.** `src/labels.mjs` transcribes [#14254](https://github.com/actions/runner-images/issues/14254) and [#13518](https://github.com/actions/runner-images/issues/13518). Self-hosted runner agent dates are fetched live from `GET /{scope}/actions/runners/deprecations/{version}` on every run.
+- **Image deadlines are a hardcoded table; runner-version deadlines are not.** `src/labels.mjs` transcribes [#14254](https://github.com/actions/runner-images/issues/14254), [#13518](https://github.com/actions/runner-images/issues/13518), and [#15456](https://github.com/actions/runner-images/issues/15456). Self-hosted runner agent dates are fetched live from `GET /{scope}/actions/runners/deprecations/{version}` on every run.
 - **`registration_deprecates_at` is documented but not yet populated.** Checked 2026-09-09 against the [schema](https://docs.github.com/en/rest/actions/self-hosted-runners?apiVersion=2022-11-28) for `2.325.0` to `2.337.0`; `REGISTRATION-DUE` is implemented and tested, and versions below the `2.329.0` registration floor are called out on their own line.
-- **Detection is a targeted line scan**, not a full YAML parse (zero dependencies). It handles inline, flow-sequence and block-sequence `runs-on:`, `group:`/`labels:` mappings, and `runs-on: ${{ matrix.os }}`, skipping comments, block scalars and prose keys (`run`, `name`, `if`). Use `--tools` and `--label` to override.
+- **Detection is a targeted line scan**, not a full YAML parse (zero dependencies). It handles inline, flow-sequence and block-sequence `runs-on:`, `group:`/`labels:` mappings, `runs-on: ${{ matrix.os }}`, and local composite actions (`uses: ./.github/actions/<name>`), skipping comments, block scalars and prose keys (`run`, `name`, `if`). Use `--tools` and `--label` to override.
 - **Resolving `uses:` needs the network**, reporting 404, private repo, offline, or rate limits as `unknown` with the reason. Unauthenticated `api.github.com` allows 60 calls/hour, so set `GITHUB_TOKEN` when checking many failing actions.
 - **A `${{ }}` reference is undecidable** and reported as `unknown`, same as a private action without a token.
 - **Root `action.yml` steps are checked, not its own `runs.using:`**, unless a job references `uses: ./`.

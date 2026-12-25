@@ -5,6 +5,7 @@
  */
 
 import { parseArgs } from 'node:util';
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +23,7 @@ import {
   migrationFor,
   migrationStatus,
   normaliseLabel,
+  pathForLabel,
   sameManifestFamily,
 } from './labels.mjs';
 import { diffManifestTools, loadManifest, resolveManifestVersions } from './manifest.mjs';
@@ -32,7 +34,19 @@ import { canonicalTool, knownTools, MANIFEST_CANDIDATES } from './tools.mjs';
 import { probeTool, isProbeable } from './probe.mjs';
 import { diffTool, shouldFail, maxSeverity } from './diff.mjs';
 import { lookup } from './tables.mjs';
-import { readLock, writeLock, lockPayload, DEFAULT_LOCK_FILE, toolsEntry, toVersionMap } from './lock.mjs';
+import {
+  readLock,
+  writeLock,
+  lockPayload,
+  getRunnerEntry,
+  setRunnerEntry,
+  isMatrixLock,
+  SCHEMA_VERSION,
+  DEFAULT_LOCK_FILE,
+  toolsEntry,
+  toVersionMap,
+} from './lock.mjs';
+import { buildSarif, writeSarif } from './sarif.mjs';
 import {
   planReport,
   stepSummaryMarkdown,
@@ -77,7 +91,7 @@ async function version() {
     const pkg = JSON.parse(await readFile(path.join(HERE, '..', 'package.json'), 'utf8'));
     return pkg.version;
   } catch {
-    return '1.5.0';
+    return '1.6.0';
   }
 }
 
@@ -85,6 +99,7 @@ const USAGE = `runner-drift — GitHub Actions runner-image tool drift, locked a
 
 Usage:
   runner-drift init  [options]                 Record a baseline runner-lock.json
+  runner-drift init  --all [options]           Snapshot every concrete runner into a v2 lockfile
   runner-drift guard [options]                 (in-workflow) diff live runner vs the lock
   runner-drift plan  --from <label> --to <label>   Preview a runner label migration
   runner-drift plan  --from <floating label>   Preview the move GitHub has announced
@@ -99,7 +114,8 @@ Options:
   --workflows <path>    workflow dir or file          (default: .github/workflows)
   --lock-file <path>    lock file path                (default: ${DEFAULT_LOCK_FILE})
   --tools <a,b,c>       override tool detection       (e.g. --tools python,cmake,clang)
-  --label <label>       explicit runner label         (init)
+  --label <label>       explicit runner label         (init, guard)
+  --all                 snapshot all concrete labels  (init, writes schemaVersion 2)
   --from <label>        source runner label           (plan)
   --to <label>          target runner label           (plan)
   --fail-on <level>     major | minor | any           (guard, default: never fail)
@@ -112,6 +128,7 @@ Options:
                                 (runners, guard; default window ${DEFAULT_DEPRECATION_WINDOW_DAYS})
   --warn-only           report but always exit 0             (actions)
   --fail-on-unknown     fail when a uses: cannot be resolved (actions)
+  --sarif <path>        write SARIF 2.1.0 report      (guard, actions, runners)
   --as-of <date>        evaluate every countdown as if it were this date, e.g.
                         --as-of 2026-10-19 (guard, plan, runners, actions)
   --json                machine-readable output
@@ -131,12 +148,14 @@ export const OPTIONS = {
   'lock-file': { type: 'string' },
   tools: { type: 'string' },
   label: { type: 'string' },
+  all: { type: 'boolean', default: false },
   from: { type: 'string' },
   to: { type: 'string' },
   'fail-on': { type: 'string' },
   'fail-on-retirement': { type: 'string' },
   'fail-on-migration': { type: 'string' },
   'fail-on-deprecation': { type: 'string' },
+  sarif: { type: 'string' },
   'as-of': { type: 'string' },
   org: { type: 'string' },
   repo: { type: 'string' },
@@ -230,6 +249,37 @@ function asOf(opts, io) {
     return null;
   }
   return { now: new Date(at) };
+}
+
+/** Validate `--sarif <path>`, returning null on error (already reported). */
+function sarifOption(opts, io) {
+  if (opts.sarif === undefined) return { path: null };
+  const file = String(opts.sarif).trim();
+  if (!file) {
+    out(io.stderr, '--sarif needs a file path (e.g. --sarif drift.sarif)');
+    return null;
+  }
+  return { path: file };
+}
+
+async function emitSarif(sarifPath, data) {
+  if (!sarifPath) return null;
+  const sarif = buildSarif({ toolVersion: await version(), ...data });
+  return writeSarif(sarif, sarifPath);
+}
+
+/** Locked tool names from either a v1 or v2 lockfile for migration diffing. */
+function lockedToolNames(lock, imageOS = null, explicitLabel = null) {
+  if (!lock) return null;
+  if (!isMatrixLock(lock)) return lock.tools ? Object.keys(lock.tools) : null;
+  const target = normaliseLabel(explicitLabel ?? '') || labelForImageOS(imageOS);
+  const entry = target ? getRunnerEntry(lock, target) : null;
+  if (entry?.tools) return Object.keys(entry.tools);
+  const all = new Set();
+  for (const r of Object.values(lock.runners ?? {})) {
+    for (const t of Object.keys(r?.tools ?? {})) all.add(t);
+  }
+  return [...all];
 }
 
 /** A `--fail-on-*` threshold in whole days, or null once the error is reported. */
@@ -374,7 +424,7 @@ async function checkMigration(opts, io, now, imageOS, env, scan, lock, deps) {
     if (!byLabel.has(site.label)) byLabel.set(site.label, []);
     byLabel.get(site.label).push(site);
   }
-  const locked = lock?.tools ? Object.keys(lock.tools) : null;
+  const locked = lockedToolNames(lock, imageOS, opts.label);
   const asked = parseToolList(opts.tools);
   const tools = asked?.length ? asked : (locked?.length ? locked : scanned.tools);
   const load = deps.loadManifest ?? loadManifest;
@@ -411,13 +461,13 @@ async function checkMigration(opts, io, now, imageOS, env, scan, lock, deps) {
  * The scan only happens for a jump the table already recognises, which is rare,
  * so the common path still reads no workflow files it did not need.
  */
-async function explainDrift({ migration, lock, label, scan, env }) {
+async function explainDrift({ migration, fromLabel, label, scan, env }) {
   const survey = migration?.surveys.find(
-    (s) => s.done && s.observed === s.to && lock.label === s.from && label === s.to,
+    (s) => s.done && s.observed === s.to && fromLabel === s.from && label === s.to,
   );
   if (survey) return survey;
 
-  const m = migrationBetween(lock.label, label);
+  const m = migrationBetween(fromLabel, label);
   if (!m) return null;
   const scanned = await scan();
   const here = runningJob(env);
@@ -497,9 +547,41 @@ function deprecationWindow(opts, io) {
 
 /* -------------------------------------------------------------------- init */
 
-export async function runInit(opts, io = process) {
+function imageOSForLabel(label) {
+  return Object.keys(IMAGE_OS_TO_LABEL).find((k) => sameManifestFamily(IMAGE_OS_TO_LABEL[k], label)) ?? null;
+}
+
+async function snapshotRunner(label, tools, load, updatedAt) {
+  const manifest = await load(label);
+  if (manifest.skipped) return { ok: false, manifest };
+  const { map, missing } = resolveManifestVersions(manifest, tools);
+  const lockTools = Object.create(null);
+  for (const [t, versions] of Object.entries(map)) {
+    lockTools[t] = toolsEntry(versions, 'manifest');
+  }
+  return {
+    ok: true,
+    manifest,
+    missing,
+    entry: {
+      imageOS: imageOSForLabel(label),
+      imageVersion: manifest.imageVersion,
+      tools: lockTools,
+      updatedAt,
+    },
+  };
+}
+
+export async function runInit(opts, io = process, deps = {}) {
   const workflows = opts.workflows ?? path.join('.github', 'workflows');
   const lockFile = opts['lock-file'] ?? DEFAULT_LOCK_FILE;
+  const load = loaderFor(deps.loadManifest ?? loadManifest);
+
+  if (opts.all && opts.label) {
+    out(io.stderr, '--all and --label are mutually exclusive. Pick one.');
+    return EXIT_USAGE;
+  }
+
   const detected = await detect(workflows);
 
   if (detected.missing && !opts.tools) {
@@ -514,6 +596,98 @@ export async function runInit(opts, io = process) {
     out(io.stderr, `Pass them explicitly, e.g. --tools python,cmake,clang`);
     out(io.stderr, `Recognised tools: ${knownTools().join(', ')}`);
     return EXIT_USAGE;
+  }
+
+  if (opts.all) {
+    const rawConcrete = concreteLabels(detected.labels);
+    const skippedManifestless = rawConcrete.filter((l) => !pathForLabel(l) && Boolean(deadlineFor(l)));
+    const found = rawConcrete.filter((l) => pathForLabel(l) || !deadlineFor(l));
+    const skippedFloating = detected.labels.filter((l) => isFloating(l));
+    const skippedSelfHosted = detected.labels.includes(SELF_HOSTED);
+    if (!found.length) {
+      if (skippedSelfHosted && !skippedFloating.length && !skippedManifestless.length) {
+        out(io.stdout, `Only self-hosted runners found in ${detected.dir} — nothing to lock. Skipping.`);
+        return EXIT_OK;
+      }
+      if (skippedManifestless.length) {
+        out(io.stderr, `No runner labels with a public manifest found (manifest-less: ${skippedManifestless.join(', ')}).`);
+        out(io.stderr, `Known labels: ${knownLabels().join(', ')}`);
+        return EXIT_USAGE;
+      }
+      if (skippedFloating.length) {
+        out(io.stderr, `Only floating label(s) found (${skippedFloating.join(', ')}), with no concrete runner labels to snapshot.`);
+        out(io.stderr, 'Pass a concrete label with --label <label> or add the guard step to let ImageOS record the baseline.');
+        return EXIT_USAGE;
+      }
+      out(io.stderr, `No runner label found in ${detected.dir}. Pass --label <label>.`);
+      return EXIT_USAGE;
+    }
+
+    const updatedAt = (deps.now ?? new Date()).toISOString();
+    const snapshots = await Promise.all(found.map((l) => snapshotRunner(l, tools, load, updatedAt)));
+    for (const snap of snapshots) {
+      if (!snap.ok) {
+        out(io.stderr, snap.manifest.reason);
+        out(io.stderr, `Known labels: ${knownLabels().join(', ')}`);
+        return EXIT_USAGE;
+      }
+    }
+
+    const runners = Object.create(null);
+    const missingByRunner = Object.create(null);
+    for (let i = 0; i < found.length; i++) {
+      runners[found[i]] = snapshots[i].entry;
+      if (snapshots[i].missing.length) missingByRunner[found[i]] = snapshots[i].missing;
+    }
+
+    const written = await writeLock({ schemaVersion: SCHEMA_VERSION, runners, updatedAt }, lockFile);
+    const skipped = { floating: skippedFloating, selfHosted: skippedSelfHosted, manifestless: skippedManifestless };
+
+    if (opts.json) {
+      out(
+        io.stdout,
+        JSON.stringify(
+          { lockFile, detected: { labels: detected.labels, tools }, lock: written, skipped, missingByRunner },
+          null,
+          2,
+        ),
+      );
+      return EXIT_OK;
+    }
+
+    out(io.stdout, `Scanned ${detected.files.length} workflow file(s) in ${detected.dir}`);
+    if (skippedFloating.length) {
+      out(io.stdout, `Skipped floating label(s): ${skippedFloating.join(', ')} (resolved from ImageOS at runtime).`);
+    }
+    if (skippedSelfHosted) {
+      out(io.stdout, 'Skipped self-hosted label (use `runner-drift runners` for self-hosted fleets).');
+    }
+    if (skippedManifestless.length) {
+      out(io.stdout, `Skipped label(s) without a public manifest: ${skippedManifestless.join(', ')} (retirement countdown still works via --fail-on-retirement).`);
+    }
+    for (let i = 0; i < found.length; i++) {
+      const l = found[i];
+      const { manifest, entry, missing } = snapshots[i];
+      const lockedNames = Object.keys(entry.tools);
+      out(io.stdout, `Runner label: ${l} (image ${manifest.imageVersion}, ${manifest.osVersion}) - locked ${lockedNames.length} tool(s): ${lockedNames.join(', ') || '(none)'}`);
+      if (missing.length) {
+        out(io.stdout, `  Not listed on the ${l} manifest (skipped): ${missing.join(', ')}`);
+      }
+    }
+    out(io.stdout, `Wrote ${lockFile} (schemaVersion ${SCHEMA_VERSION}, ${found.length} runner(s))`);
+    for (const l of [...found, ...skippedManifestless]) {
+      const dl = deadlineFor(l);
+      if (dl) {
+        out(io.stdout, `Heads up: ${l} is fully unsupported on ${dl.fullyUnsupported} (${dl.source})`);
+        if (pathForLabel(l) && pathForLabel(dl.migrateTo[0])) {
+          out(io.stdout, `Preview the move:  runner-drift plan --from ${l} --to ${dl.migrateTo[0]}`);
+        } else {
+          out(io.stdout, `Migrate to: ${dl.migrateTo.join(', ')}`);
+        }
+      }
+    }
+    out(io.stdout, `Next: add the guard step to your workflow (see the README) and commit ${lockFile}.`);
+    return EXIT_OK;
   }
 
   let label = normaliseLabel(opts.label ?? '');
@@ -544,7 +718,7 @@ export async function runInit(opts, io = process) {
     }
     if (found.length > 1) {
       out(io.stderr, `Multiple runner labels found: ${found.join(', ')}.`);
-      out(io.stderr, 'Pick one with --label <label> (one lock file per label).');
+      out(io.stderr, 'Pick one with --label <label>, or pass --all to lock every concrete runner into one schemaVersion 2 lockfile.');
       return EXIT_USAGE;
     }
     label = found[0];
@@ -555,29 +729,16 @@ export async function runInit(opts, io = process) {
     return EXIT_USAGE;
   }
 
-  const manifest = await loadManifest(label);
-  if (manifest.skipped) {
-    out(io.stderr, manifest.reason);
+  const snap = await snapshotRunner(label, tools, load, (deps.now ?? new Date()).toISOString());
+  if (!snap.ok) {
+    out(io.stderr, snap.manifest.reason);
     out(io.stderr, `Known labels: ${knownLabels().join(', ')}`);
     return EXIT_USAGE;
   }
+  const { manifest, entry, missing } = snap;
+  const lockTools = entry.tools;
 
-  const { map, missing } = resolveManifestVersions(manifest, tools);
-  const lockTools = Object.create(null);
-  for (const [t, versions] of Object.entries(map)) {
-    lockTools[t] = toolsEntry(versions, 'manifest');
-  }
-
-  const written = await writeLock(
-    {
-      label,
-      imageOS: Object.keys(IMAGE_OS_TO_LABEL).find((k) => sameManifestFamily(IMAGE_OS_TO_LABEL[k], label)) ?? null,
-      imageVersion: manifest.imageVersion,
-      tools: lockTools,
-      updatedAt: new Date().toISOString(),
-    },
-    lockFile,
-  );
+  const written = await writeLock({ label, ...entry }, lockFile);
 
   if (opts.json) {
     out(io.stdout, JSON.stringify({ lockFile, detected: { labels: detected.labels, tools }, lock: written, missing }, null, 2));
@@ -654,6 +815,15 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
     return EXIT_USAGE;
   }
 
+  const sarifOpt = sarifOption(opts, io);
+  if (!sarifOpt) return EXIT_USAGE;
+
+  const explicitLabel = normaliseLabel(opts.label ?? '');
+  if (explicitLabel && isFloating(explicitLabel)) {
+    out(io.stderr, `"${explicitLabel}" floats — pass a concrete label such as ubuntu-24.04.`);
+    return EXIT_USAGE;
+  }
+
   // Validated up front, not where it is used: on a hosted runner the runner-agent
   // check never runs, and a bad flag value must still be a usage error there.
   const window = deprecationWindow(opts, io);
@@ -715,6 +885,7 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
     const own = await checkOwnRunner(opts, io, env, deps, window, scan);
     const doc = laneDocument({ runners: own, retirement, migration });
     if (opts.json && Object.keys(doc).length) out(io.stdout, JSON.stringify(doc, null, 2));
+    await emitSarif(sarifOpt.path, { retirement, migration, runners: own, lockFile, env });
     if (retiring) reportRetirement(io, retiring);
     if (migrating) reportMigration(io, migrating);
     if (own?.failing) reportDeprecation(io, own);
@@ -722,21 +893,43 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
   }
 
   const lock = await getLock();
+  const matrix = isMatrixLock(lock);
   const observedLabel = labelForImageOS(imageOS);
-  let label = sameManifestFamily(observedLabel, lock?.label)
-    ? lock.label
-    : observedLabel || lock?.label || null;
+  let entry = null;
+  let label = null;
 
-  if (!label) {
-    const detected = await scan();
-    label = concreteLabels(detected.labels)[0] ?? null;
+  if (matrix) {
+    const candidate = explicitLabel || observedLabel || null;
+    entry = candidate ? getRunnerEntry(lock, candidate) : null;
+    label = entry?.label ?? candidate;
+    if (!label) {
+      const detected = await scan();
+      const found = concreteLabels(detected.labels);
+      // Only fall back to workflow detection when there is one unambiguous label;
+      // on a multi-runner matrix with an unknown ImageOS, guessing picks the wrong OS.
+      if (found.length === 1) {
+        entry = getRunnerEntry(lock, found[0]);
+        label = entry?.label ?? found[0];
+      }
+    }
+  } else {
+    entry = lock ? getRunnerEntry(lock) : null;
+    label =
+      explicitLabel ||
+      (sameManifestFamily(observedLabel, entry?.label) ? entry.label : observedLabel || entry?.label || null);
+    if (!label) {
+      const detected = await scan();
+      label = concreteLabels(detected.labels)[0] ?? null;
+    }
   }
+
   if (!label) {
     const msg = `Unknown runner label (ImageOS="${imageOS ?? '(unset)'}") — skipping. Known: ${knownLabels().join(', ')}`;
     out(io.stdout, `::warning title=runner-drift::${msg}`);
     out(io.stdout, msg);
     const doc = laneDocument({ retirement, migration });
     if (opts.json && Object.keys(doc).length) out(io.stdout, JSON.stringify(doc, null, 2));
+    await emitSarif(sarifOpt.path, { retirement, migration, lockFile, env });
     if (retiring) reportRetirement(io, retiring);
     if (migrating) reportMigration(io, migrating);
     return retiring || migrating ? EXIT_DRIFT : EXIT_OK;
@@ -744,8 +937,8 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
 
   // Which tools to watch.
   let tools = parseToolList(opts.tools);
-  if (!tools?.length && lock?.tools && Object.keys(lock.tools).length) {
-    tools = Object.keys(lock.tools);
+  if (!tools?.length && entry?.tools && Object.keys(entry.tools).length) {
+    tools = Object.keys(entry.tools);
   }
   if (!tools?.length) {
     const detected = await scan();
@@ -758,6 +951,7 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
     // have already found whatever they were going to find.
     const doc = laneDocument({ retirement, migration });
     if (opts.json && Object.keys(doc).length) out(io.stdout, JSON.stringify(doc, null, 2));
+    await emitSarif(sarifOpt.path, { retirement, migration, lockFile, env });
     if (retiring) reportRetirement(io, retiring);
     if (migrating) reportMigration(io, migrating);
     return retiring || migrating ? EXIT_DRIFT : EXIT_USAGE;
@@ -841,12 +1035,13 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
 
   for (const w of infraWarnings) out(io.stdout, `::warning title=runner-drift::${w}`);
 
-  // First run: record the baseline and stop.
-  if (!lock) {
-    const baseline = { label, imageOS, imageVersion, tools: observed, updatedAt: new Date().toISOString() };
+  // First run (or a new runner leg on a v2 lockfile): record the baseline and stop.
+  if (!entry) {
+    const baselineEntry = { imageOS, imageVersion, tools: observed, updatedAt: new Date().toISOString() };
+    const nextLock = setRunnerEntry(lock, label, baselineEntry);
     // --no-update-lock covers the first run too. A job that asked for a report
     // and got a file it then has to decide whether to commit is a surprise.
-    const written = updateLock ? await writeLock(baseline, lockFile) : lockPayload(baseline);
+    const written = updateLock ? await writeLock(nextLock, lockFile) : lockPayload(nextLock);
     const summary = stepSummaryMarkdown({
       label,
       toImage: imageVersion,
@@ -856,6 +1051,7 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
       lockFile,
     });
     if (opts.summary) await writeStepSummary(summary);
+    await emitSarif(sarifOpt.path, { retirement, migration, lockFile, env });
     if (opts.json) {
       out(
         io.stdout,
@@ -888,8 +1084,8 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
     return retiring || migrating ? EXIT_DRIFT : EXIT_OK;
   }
 
-  // Diff against the lock.
-  const lockedMap = toVersionMap(lock.tools);
+  // Diff against the resolved runner entry.
+  const lockedMap = toVersionMap(entry.tools);
   const observedMap = toVersionMap(observed);
   const watched = tools.filter(
     (t) => !unobserved.has(t) && (Object.hasOwn(lockedMap, t) || Object.hasOwn(observedMap, t)),
@@ -901,17 +1097,17 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
   // image bump: the version in it was never a version of this label, and no
   // commit in this label's history shipped the difference. During the
   // `ubuntu-latest` migration that is the ordinary case, not an edge one.
-  const movedLabel = Boolean(lock.label) && lock.label !== label;
+  const movedLabel = Boolean(entry.label) && entry.label !== label;
   const imageRange = movedLabel
-    ? `${lock.label} image ${lock.imageVersion} -> ${label} image ${imageVersion}`
-    : `${label} image ${lock.imageVersion} -> ${imageVersion}`;
+    ? `${entry.label} image ${entry.imageVersion} -> ${label} image ${imageVersion}`
+    : `${label} image ${entry.imageVersion} -> ${imageVersion}`;
 
   // Attribute each change to the runner-images commit that shipped it.
   let attributionMap = Object.create(null);
-  if (changed.length && !movedLabel && lock.imageVersion && lock.imageVersion !== imageVersion) {
+  if (changed.length && !movedLabel && entry.imageVersion && entry.imageVersion !== imageVersion) {
     try {
       const commits = await listManifestCommits(label);
-      const window = commitWindow(commits, lock.imageVersion, imageVersion);
+      const window = commitWindow(commits, entry.imageVersion, imageVersion);
       if (!window.length) {
         const near = await attribute(label, imageVersion, { commits });
         if (near?.commit) {
@@ -937,13 +1133,13 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
     }
   }
 
-  const explained = await explainDrift({ migration, lock, label, scan, env });
+  const explained = await explainDrift({ migration, fromLabel: entry.label, label, scan, env });
 
   const summary = stepSummaryMarkdown({
     label,
     explains: explained,
-    fromLabel: movedLabel ? lock.label : null,
-    fromImage: lock.imageVersion ?? '(unknown)',
+    fromLabel: movedLabel ? entry.label : null,
+    fromImage: entry.imageVersion ?? '(unknown)',
     toImage: imageVersion,
     diffs,
     attribution: attributionMap,
@@ -958,17 +1154,36 @@ export async function runGuard(opts, io = process, env = process.env, deps = {})
   if (updateLock) {
     const kept = Object.create(null);
     for (const t of unobserved) {
-      const entry = lookup(lock.tools ?? {}, t);
-      if (entry) kept[t] = entry;
+      const prev = lookup(entry.tools ?? {}, t);
+      if (prev) kept[t] = prev;
     }
-    await writeLock(
-      { label, imageOS, imageVersion, tools: { ...observed, ...kept }, updatedAt: new Date().toISOString() },
-      lockFile,
-    );
+    const nextEntry = {
+      imageOS,
+      imageVersion,
+      tools: { ...observed, ...kept },
+      updatedAt: new Date().toISOString(),
+    };
+    await writeLock(setRunnerEntry(lock, label, nextEntry), lockFile);
   }
 
+  await emitSarif(sarifOpt.path, {
+    drift: {
+      label,
+      fromLabel: movedLabel ? entry.label : null,
+      fromImage: entry.imageVersion ?? null,
+      toImage: imageVersion,
+      lockFile,
+      diffs,
+      attribution: attributionMap,
+    },
+    retirement,
+    migration,
+    lockFile,
+    env,
+  });
+
   if (opts.json) {
-    const payload = { label, fromLabel: lock.label ?? null, from: lock.imageVersion, to: imageVersion, approximate, written: updateLock, diffs, attribution: attributionMap };
+    const payload = { label, fromLabel: entry.label ?? null, from: entry.imageVersion, to: imageVersion, approximate, written: updateLock, diffs, attribution: attributionMap };
     // The tools missing from `diffs` and why, or a consumer reading the document
     // sees a shorter list than the lock holds with the reason only on stdout.
     if (unobserved.size) payload.notCompared = [...unobserved];
@@ -1121,6 +1336,8 @@ export async function runPlan(opts, io = process, deps = {}) {
  * `guard --fail-on-retirement`.
  */
 export async function runRunners(opts, io = process, env = process.env, deps = {}) {
+  const sarifOpt = sarifOption(opts, io);
+  if (!sarifOpt) return EXIT_USAGE;
   const resolved = resolveScope({ repo: opts.repo, org: opts.org, env });
   if (resolved.error) {
     out(io.stderr, resolved.error);
@@ -1139,6 +1356,7 @@ export async function runRunners(opts, io = process, env = process.env, deps = {
 
   for (const line of runnersAnnotations(survey)) out(io.stdout, line);
   if (opts.summary) await writeStepSummary(runnersSummaryMarkdown(survey));
+  await emitSarif(sarifOpt.path, { runners: survey, lockFile: opts['lock-file'] ?? DEFAULT_LOCK_FILE, env });
   out(io.stdout, opts.json ? JSON.stringify(survey, null, 2) : runnersReport(survey));
 
   if (survey.status !== SURVEY_STATUS.OK) return EXIT_OK;
@@ -1156,6 +1374,8 @@ export async function runRunners(opts, io = process, env = process.env, deps = {
  * actually stops working rather than the one you wrote.
  */
 export async function runActions(opts, io = process, deps = {}) {
+  const sarifOpt = sarifOption(opts, io);
+  if (!sarifOpt) return EXIT_USAGE;
   const survey = await surveyActions({
     root: deps.root ?? '.',
     workflows: opts.workflows ?? null,
@@ -1171,6 +1391,7 @@ export async function runActions(opts, io = process, deps = {}) {
     out(io.stdout, actionsReport(survey));
   }
   if (opts.summary) await writeStepSummary(actionsSummaryMarkdown(survey));
+  await emitSarif(sarifOpt.path, { actions: survey, lockFile: opts['lock-file'] ?? DEFAULT_LOCK_FILE });
   await writeOutput('will-fail-count', String(survey.counts.fail));
 
   const reasons = [];
@@ -1228,7 +1449,7 @@ export async function main(argv = process.argv.slice(2), io = process) {
   try {
     switch (command) {
       case 'init':
-        return await runInit(opts, io);
+        return await runInit(opts, io, deps);
       case 'guard':
         return await runGuard(opts, io, process.env, deps);
       case 'plan':
@@ -1259,8 +1480,19 @@ export async function main(argv = process.argv.slice(2), io = process) {
   }
 }
 
+function sameFile(a, b) {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return path.resolve(a) === path.resolve(b);
+  }
+}
+
+// npm installs bin entries as symlinks on Linux and macOS, so argv[1] points at
+// `node_modules/.bin/runner-drift` rather than `src/cli.mjs`. Resolve real paths
+// before comparing or symlinked CLI invocations silently exit 0 without running.
 const invokedDirectly =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  Boolean(process.argv[1]) && sameFile(process.argv[1], fileURLToPath(import.meta.url));
 
 if (invokedDirectly) {
   main()

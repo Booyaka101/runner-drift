@@ -1,6 +1,6 @@
 {
   "name": "runner-drift",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Detect and attribute GitHub Actions runner-image tool drift: lock the tool versions your CI actually uses, diff them on every image bump, and plan a runner label migration before the deprecation deadline.",
   "type": "module",
   "bin": {
@@ -10,7 +10,8 @@
     ".": "./src/index.mjs",
     "./manifest": "./src/manifest.mjs",
     "./detect": "./src/detect.mjs",
-    "./diff": "./src/diff.mjs"
+    "./diff": "./src/diff.mjs",
+    "./sarif": "./src/sarif.mjs"
   },
   "files": [
     "src/",
@@ -35,6 +36,9 @@
     "ubuntu-latest",
     "ubuntu-26.04",
     "xcode",
+    "macos-15",
+    "sarif",
+    "code-scanning",
     "drift",
     "migration",
     "actions"
